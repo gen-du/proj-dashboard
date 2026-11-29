@@ -103,10 +103,11 @@ __ECHARTS__
     </div>
     <div class="card">
       <div class="c-hd"><div class="c-title">工作包类别完成情况 · 直方图</div></div>
-      <div class="c-desc">每个类别一个方柱，柱高为该类别工作包总数；柱内以绿色（已完成）与灰色（未完成）分色并标注百分比，柱上方标注该类别工作包总数。</div>
+      <div class="c-desc">每个类别一个方柱，柱高为该类别工作包总数；柱内以绿色（已完成）、橙色（进行中）、灰色（待开始）三段分色，每段标注数量与百分比，柱上方标注该类别工作包总数。</div>
       <div class="legend">
         <span><i class="g"></i>已完成</span>
-        <span><i class="gr"></i>未完成（进行中 + 未开始）</span>
+        <span><i class="a"></i>进行中</span>
+        <span><i class="gr"></i>待开始</span>
       </div>
       <div id="bar" class="chart" style="height:420px"></div>
     </div>
@@ -121,7 +122,6 @@ __ECHARTS__
 <script>
 var DATA = __DATA__;
 var STATUS_COLOR = {'已完成':'#16a34a','进行中':'#f59e0b','未开始':'#c3cad6'};
-var BASE_START = '__BASE_START__';
 var today = DATA.today;
 
 document.getElementById('todayVal').textContent = today;
@@ -140,7 +140,7 @@ var gantt = echarts.init(document.getElementById('gantt'));
 var ms = DATA.milestones;
 var yData = ms.map(function(t){return t.name || t.id;});
 var gData = ms.map(function(t,i){
-  return {value:[i, BASE_START, t.plan, STATUS_COLOR[t.status], t.overdue?1:0], t:t};
+  return {value:[i, t.start, t.end, STATUS_COLOR[t.status], t.overdue?1:0], t:t};
 });
 gantt.setOption({
   animationDuration: 500,
@@ -151,8 +151,8 @@ gantt.setOption({
       var t = p.data.t; if(!t) return '';
       var st = t.status + (t.overdue ? '（已逾期）' : '');
       return '<b>'+(t.name||t.id)+'</b> · '+t.wp+'（'+t.id+'）<br>'+
-        '交付：'+(t.deliver||'—')+'<br>计划完成：'+t.plan+'　状态：'+st+'<br>'+
-        '主责人：'+(t.owner||'—')+'　风险：'+(t.risk||'—');
+        '计划开始：'+t.start+'<br>计划完成：'+t.plan+(t.actual?'　实际完成：'+t.actual:'')+'<br>'+
+        '状态：'+st+'<br>主责人：'+(t.owner||'—')+'　风险：'+(t.risk||'—');
     }
   },
   xAxis:{
@@ -209,9 +209,11 @@ pie.setOption({
 // 直方图
 var bar = echarts.init(document.getElementById('bar'));
 var doneData = wp.map(function(w){return w.done;});
-var undoneData = wp.map(function(w){return w.undone;});
+var progData = wp.map(function(w){return w.prog;});
+var notstartData = wp.map(function(w){return w.notstart;});
 var totalData = wp.map(function(w){return w.total;});
 function pct(v,t){ return t>0 ? Math.round(v/t*100)+'%' : '0%'; }
+function segLabel(){ return function(p){ return p.value>0 ? (p.value+'项\n'+pct(p.value,totalData[p.dataIndex])) : ''; }; }
 bar.setOption({
   tooltip:{
     trigger:'axis', axisPointer:{type:'shadow'},
@@ -220,7 +222,8 @@ bar.setOption({
       var i = ps[0].dataIndex; var w = wp[i];
       return '<b>'+w.name+'</b><br>总数：'+w.total+' 项<br>'+
         '已完成：'+w.done+' 项（'+pct(w.done,w.total)+'）<br>'+
-        '未完成：'+w.undone+' 项（'+pct(w.undone,w.total)+'）';
+        '进行中：'+w.prog+' 项（'+pct(w.prog,w.total)+'）<br>'+
+        '待开始：'+w.notstart+' 项（'+pct(w.notstart,w.total)+'）';
     }
   },
   grid:{left:40,right:18,top:40,bottom:76},
@@ -228,12 +231,14 @@ bar.setOption({
   yAxis:{type:'value',name:'工作包数',nameTextStyle:{color:'#6b7488'},minInterval:1,axisLabel:{color:'#6b7488'},splitLine:{lineStyle:{color:'#f0f2f8'}}},
   series:[
     {name:'已完成',type:'bar',stack:'t',barWidth:'58%',data:doneData,itemStyle:{color:'#16a34a'},
-     label:{show:true,position:'inside',color:'#fff',fontWeight:700,fontSize:11,formatter:function(p){return pct(p.value,totalData[p.dataIndex]);}}},
-    {name:'未完成',type:'bar',stack:'t',data:undoneData,itemStyle:{color:'#c3cad6',borderRadius:[5,5,0,0]},
-     label:{show:true,position:'inside',color:'#5b6478',fontWeight:700,fontSize:11,formatter:function(p){return pct(p.value,totalData[p.dataIndex]);}},
+     label:{show:true,position:'inside',color:'#fff',fontWeight:700,fontSize:10,formatter:segLabel()}},
+    {name:'进行中',type:'bar',stack:'t',data:progData,itemStyle:{color:'#f59e0b'},
+     label:{show:true,position:'inside',color:'#fff',fontWeight:700,fontSize:10,formatter:segLabel()}},
+    {name:'待开始',type:'bar',stack:'t',data:notstartData,itemStyle:{color:'#c3cad6',borderRadius:[5,5,0,0]},
+     label:{show:true,position:'inside',color:'#5b6478',fontWeight:700,fontSize:10,formatter:segLabel()},
      markPoint:{
        symbol:'circle', symbolSize:0,
-       label:{show:true, position:'top', distance:8, color:'#17203a', fontWeight:800, fontSize:13, formatter:function(p){return totalData[p.dataIndex] + ' 项';}},
+       label:{show:true, position:'top', distance:8, color:'#17203a', fontWeight:800, fontSize:13, formatter:function(p){return '总' + totalData[p.dataIndex] + '项';}},
        data: totalData.map(function(v,i){return {coord:[i, v], value:v};})
      }}
   ]

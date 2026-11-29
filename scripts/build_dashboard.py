@@ -32,7 +32,8 @@ COLUMNS = {
     '编号': 'id', '项目类别': 'category', '工作包类别': 'wp', '工作包名称': 'name',
     '里程碑': 'milestone', '交付成果': 'deliver', '验收标准': 'deliver',
     '主责人': 'owner', '协作': 'dep', '前置': 'dep',
-    '计划完成日': 'plan', '完成日期': 'plan', '推进状态': 'status',
+    '计划开始日': 'start', '计划完成日': 'plan', '完成日期': 'plan',
+    '实际完成日期': 'actual', '推进状态': 'status',
     '风险级别': 'risk', '风险': 'risknote', '卡点': 'risknote',
     '下一步': 'nextstep', '最近更新': 'update',
 }
@@ -76,7 +77,9 @@ def read_tasks(excel_path, category):
             'deliver': str(g('deliver') or ''),
             'owner': str(g('owner') or ''),
             'dep': str(g('dep') or ''),
+            'start': g('start'),
             'plan': g('plan'),
+            'actual': g('actual'),
             'status': str(g('status') or ''),
             'risk': str(g('risk') or ''),
             'update': g('update'),
@@ -101,9 +104,17 @@ def _to_date(v):
 def build_data(tasks, today):
     tasks = [t for t in tasks if t['id']]  # 丢弃空编号行
     for t in tasks:
-        t['plan'] = _to_date(t['plan'])
-        t['overdue'] = bool(t['plan'] and t['plan'] < today and t['status'] != '已完成')
-        t['plan'] = t['plan'].isoformat() if t['plan'] else ''
+        plan_d = _to_date(t['plan'])
+        start_d = _to_date(t.get('start'))
+        actual_d = _to_date(t.get('actual'))
+        if start_d is None:
+            start_d = plan_d
+        t['plan'] = plan_d.isoformat() if plan_d else ''
+        t['start'] = start_d.isoformat() if start_d else ''
+        t['actual'] = actual_d.isoformat() if actual_d else ''
+        t['overdue'] = bool(plan_d and plan_d < today and t['status'] != '已完成')
+        # 甘特条右端：已完成且有实际完成日期 → 实际完成日；否则计划完成日
+        t['end'] = t['actual'] if (t['status'] == '已完成' and t['actual']) else t['plan']
 
     tasks.sort(key=lambda t: t['plan'])
     done = sum(1 for t in tasks if t['status'] == '已完成')
@@ -115,19 +126,24 @@ def build_data(tasks, today):
     wp = {}
     for t in tasks:
         c = t['wp'] or '未分类'
-        wp.setdefault(c, {'total': 0, 'done': 0, 'undone': 0})
+        wp.setdefault(c, {'total': 0, 'done': 0, 'prog': 0, 'notstart': 0})
         wp[c]['total'] += 1
         if t['status'] == '已完成':
             wp[c]['done'] += 1
+        elif t['status'] == '进行中':
+            wp[c]['prog'] += 1
         else:
-            wp[c]['undone'] += 1
-    wpList = [{'name': c, 'total': wp[c]['total'], 'done': wp[c]['done'], 'undone': wp[c]['undone']}
+            wp[c]['notstart'] += 1
+    wpList = [{'name': c, 'total': wp[c]['total'], 'done': wp[c]['done'],
+               'prog': wp[c]['prog'], 'notstart': wp[c]['notstart']}
               for c in WP_ORDER if c in wp] + \
-             [{'name': c, 'total': wp[c]['total'], 'done': wp[c]['done'], 'undone': wp[c]['undone']}
+             [{'name': c, 'total': wp[c]['total'], 'done': wp[c]['done'],
+               'prog': wp[c]['prog'], 'notstart': wp[c]['notstart']}
               for c in sorted(wp) if c not in WP_ORDER]
 
     # 仅保留 JSON 安全的字段，避免 datetime 对象进入序列化
-    ms_fields = ['id', 'name', 'wp', 'plan', 'status', 'overdue', 'deliver', 'owner', 'risk']
+    ms_fields = ['id', 'name', 'wp', 'plan', 'start', 'end', 'actual',
+                 'status', 'overdue', 'deliver', 'owner', 'risk']
     milestones = sorted(
         [{k: t.get(k, '') for k in ms_fields} for t in tasks if t['milestone']],
         key=lambda t: t['plan'])
@@ -156,14 +172,10 @@ def render_html(data, category, title, source_name):
     tmpl = open(TEMPLATE, encoding='utf-8').read()
     echarts = ensure_echarts()
     ms = data['milestones']
-    plans = [t['plan'] for t in ms if t['plan']]
-    if plans:
-        earliest = min(plans)
-        latest = max(plans)
-    else:
-        earliest = data['today']
-        latest = data['today']
-    base_start = (datetime.date.fromisoformat(earliest) - datetime.timedelta(days=1)).isoformat()
+    starts = [t['start'] for t in ms if t['start']]
+    ends = [t['end'] for t in ms if t['end']]
+    earliest = min(starts) if starts else data['today']
+    latest = max(ends) if ends else data['today']
     x_min = (datetime.date.fromisoformat(earliest) - datetime.timedelta(days=4)).isoformat()
     x_max = (datetime.date.fromisoformat(latest) + datetime.timedelta(days=6)).isoformat()
     gantt_h = max(360, len(ms) * 34 + 60)
@@ -175,7 +187,7 @@ def render_html(data, category, title, source_name):
         '__TITLE__': title, '__TAG__': f'财政项目推进总台账 · 项目类别筛选：{category}',
         '__GOAL__': goal, '__CATEGORY__': category, '__SOURCE__': source_name,
         '__TOTAL__': str(data['total']), '__MS__': str(len(ms)), '__TODAY__': data['today'],
-        '__GANTT_H__': str(gantt_h), '__BASE_START__': base_start,
+        '__GANTT_H__': str(gantt_h),
         '__X_MIN__': x_min, '__X_MAX__': x_max,
         '__DATA__': json.dumps(data, ensure_ascii=False),
         '__ECHARTS__': echarts,
@@ -274,7 +286,8 @@ def export_word(data, html_path, out_path, category, title, source_name):
     rows2 = []
     for w in wp:
         rate = round(w['done'] / w['total'] * 100) if w['total'] else 0
-        rows2.append(f"| {w['name']} | {w['total']} | {w['done']} | {w['undone']} | {rate}% |")
+        undone = w['prog'] + w['notstart']
+        rows2.append(f"| {w['name']} | {w['total']} | {w['done']} | {undone} | {rate}% |")
     step('doc_insert_markdown', markdown=(
         "| 工作包类别 | 总数 | 已完成 | 未完成 | 完成率 |\n| --- | --- | --- | --- | --- |\n"
         + "\n".join(rows2)))
